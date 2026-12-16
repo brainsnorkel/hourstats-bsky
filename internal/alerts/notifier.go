@@ -21,8 +21,12 @@ import (
 // suppressWindow is how long a condition stays quiet after it has been
 // notified. Snapshots are taken every 30 minutes and most conditions latch for
 // hours, so without this a single sustained problem would post every half hour
-// until someone muted the channel.
-const suppressWindow = time.Hour
+// until someone muted the channel. Evaluations are 30 minutes apart, give or
+// take scheduling jitter, so 55 minutes still silences the next one and lets
+// the one an hour later through: a whole hour would suppress an event that
+// recurs hourly about half the time, whenever jitter put its evaluation a
+// little under the hour after the last.
+const suppressWindow = 55 * time.Minute
 
 // discordTimeout bounds the webhook POST. There are no retries: the log sink
 // already has the alert, and a webhook that is down is not worth holding a
@@ -39,7 +43,7 @@ const handleBudget = 5 * time.Second
 // profile link is right either way.
 const handleCacheTTL = time.Hour
 
-// handleCacheMax bounds the cache. Conditions are suppressed for an hour and
+// handleCacheMax bounds the cache. Conditions are suppressed for 55 minutes and
 // name five accounts each, so this is far more than a day's worth; past it the
 // expired entries go, and if they were all live the cache starts again.
 const handleCacheMax = 256
