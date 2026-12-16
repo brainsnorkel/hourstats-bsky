@@ -108,7 +108,10 @@ func TestHydrateExemplars_GateRejectsAllLeavesNoExemplar(t *testing.T) {
 	}
 }
 
-func TestHydrateExemplars_GateErrorTwiceDropsEveryExemplar(t *testing.T) {
+// A failing gate is asked once: the retry policy belongs to the gate's
+// implementation (cmd/hourstats' checkFeatureGate), so a retry here would
+// stack on top of it.
+func TestHydrateExemplars_GateErrorDropsEveryExemplar(t *testing.T) {
 	s := &mockCandidateStore{
 		candidatesFn: func([]string) []store.ExemplarCandidate { return validationCandidates() },
 	}
@@ -136,8 +139,8 @@ func TestHydrateExemplars_GateErrorTwiceDropsEveryExemplar(t *testing.T) {
 		t.Errorf("exemplar = %q / %q, want none when the gate is unavailable",
 			result[0].ExemplarURI, result[0].ExemplarHandle)
 	}
-	if got := g.calls.Load(); got != 2 {
-		t.Errorf("gate calls = %d, want 2 (one retry)", got)
+	if got := g.calls.Load(); got != 1 {
+		t.Errorf("gate calls = %d, want 1 (the gate owns any retry)", got)
 	}
 	if v.calls.Load() != 0 {
 		t.Error("validation ran on candidates the gate could not judge")

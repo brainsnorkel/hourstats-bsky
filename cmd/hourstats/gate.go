@@ -33,10 +33,19 @@ type featureGate interface {
 // checkFeatureGate runs the gate with a single retry. Both the AppView call
 // and the declaration reads can fail transiently, and every caller's fallback
 // costs the post something, so one retry is worth the latency.
+//
+// An HTTP 429 is the exception and is not retried here: the client has
+// already waited out the limiter once inside Check (ratelimit.go), so a
+// second check would sleep up to another minute and spend the client's
+// rate-limit wait budget that the posts after it need.
 func checkFeatureGate(ctx context.Context, gate featureGate, surface string, uris []string) (map[string]client.Verdict, error) {
 	verdicts, err := gate.Check(ctx, surface, uris)
 	if err == nil {
 		return verdicts, nil
+	}
+	if client.ErrorClass(err) == "status_429" {
+		slog.Warn("feature gate rate limited, not retrying", "surface", surface, "uris", len(uris), "error", err)
+		return nil, err
 	}
 	slog.Warn("feature gate check failed, retrying", "surface", surface, "uris", len(uris), "error", err)
 
@@ -105,9 +114,10 @@ type exemplarGate struct {
 
 // Check reduces each Verdict to whether the post may be featured at all: a
 // trending exemplar is a handle link, never a quote embed, so quote control
-// alone does not disqualify one.
+// alone does not disqualify one. It goes through checkFeatureGate, so the
+// exemplars share the hourly retry policy.
 func (g exemplarGate) Check(ctx context.Context, surface string, uris []string) (map[string]bool, error) {
-	verdicts, err := g.gate.Check(ctx, surface, uris)
+	verdicts, err := checkFeatureGate(ctx, g.gate, surface, uris)
 	if err != nil {
 		return nil, err
 	}

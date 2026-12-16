@@ -368,6 +368,10 @@ func (a *Analyzer) RunTrendingPost(ctx context.Context, poster TrendingPoster, d
 		_, _, err := poster.PostWithFacetsAsReply(ctx, text, bskyFacets, rootURI, rootCID, parentURI, parentCID)
 		if err != nil {
 			slog.Warn("topics: reply post failed, falling back to standalone", "error", err)
+			// A root post has no chart above it, and the week high/low
+			// footer only reads as a caption on that chart, so it goes.
+			text, facets = FormatTrendingPost(latestTopics, previous, 2, nil)
+			bskyFacets = convertFacets(facets)
 			if err2 := poster.PostWithFacets(ctx, text, bskyFacets); err2 != nil {
 				return fmt.Errorf("post trending (fallback): %w", err2)
 			}

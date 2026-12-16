@@ -55,7 +55,7 @@ func TestDryRunSuppressesEveryWrite(t *testing.T) {
 			return err
 		},
 		"PostTrendingSummary": func() error {
-			_, _, err := c.PostTrendingSummary([]Post{{URI: "at://did:plc:a/app.bsky.feed.post/1", CID: "c", Author: "a.bsky.social"}}, "positive", 30, 100, 5.0)
+			_, _, err := c.PostTrendingSummary(ctx, []Post{{URI: "at://did:plc:a/app.bsky.feed.post/1", CID: "c", Author: "a.bsky.social"}}, "positive", 30, 100, 5.0)
 			return err
 		},
 		"UploadImage": func() error {

@@ -140,10 +140,11 @@ const visibilityResolveTimeout = 20 * time.Second
 // Check evaluates up to maxGetPostsURIs posts and returns one Verdict per
 // requested URI.
 //
-// It makes exactly one authenticated app.bsky.feed.getPosts call — viewer
-// state (blocks, postgates) is only populated for authenticated requests, so
-// the public hydration host cannot answer this — and then resolves each
-// distinct author's content visibility declaration once.
+// It makes one authenticated app.bsky.feed.getPosts call, repeated once only
+// after an HTTP 429 (see ratelimit.go) — viewer state (blocks, postgates) is
+// only populated for authenticated requests, so the public hydration host
+// cannot answer this — and then resolves each distinct author's content
+// visibility declaration once.
 //
 // surface is a short label for the logs ("hourly", "exemplar", "daily",
 // "weekly"). A transport error from getPosts is returned: the caller decides
@@ -159,10 +160,9 @@ func (g *FeatureGate) Check(ctx context.Context, surface string, uris []string) 
 		return nil, fmt.Errorf("too many URIs for getPosts: got %d, limit %d", len(uris), maxGetPostsURIs)
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	out, err := bsky.FeedGetPosts(callCtx, g.client.client, uris)
+	// Each getPosts attempt has its own 15 s timeout; a rate-limit wait between
+	// attempts sits outside it, bounded only by ctx.
+	out, err := bsky.FeedGetPosts(ctx, g.client.xrpc(15*time.Second), uris)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get posts for the feature gate: %w", err)
 	}

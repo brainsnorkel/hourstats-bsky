@@ -10,6 +10,7 @@ import (
 	_ "image/png"  // registers the PNG decoder for imageAspectRatio
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluesky-social/indigo/api/atproto"
@@ -53,6 +54,18 @@ type BlueskyClient struct {
 	// nothing from the environment itself, so tests and one-off tools can pick
 	// their own value.
 	dryRun bool
+
+	// now and sleep are the clock and the ctx-aware sleep the rate-limit retry
+	// uses (ratelimit.go); nil means time.Now and a real sleep, so a
+	// &BlueskyClient{} literal behaves like a client from New.
+	now   func() time.Time
+	sleep func(ctx context.Context, d time.Duration) error
+	// onRateLimit is called once per 429. New copies it from
+	// SetRateLimitObserver; tests set it directly.
+	onRateLimit func(RateLimitHit)
+	// rateLimitSlept is the sum, in nanoseconds, of the rate-limit sleeps on
+	// this client, checked against rateLimitBudget.
+	rateLimitSlept atomic.Int64
 }
 
 // ErrDryRun is returned by every write method while dry-run is on. It is a
@@ -75,12 +88,16 @@ func (c *BlueskyClient) DryRun() bool {
 
 func New(handle, password string) *BlueskyClient {
 	return &BlueskyClient{
-		client:   client.NewAPIClient("https://bsky.social"),
-		handle:   handle,
-		password: password,
+		client:      client.NewAPIClient("https://bsky.social"),
+		handle:      handle,
+		password:    password,
+		onRateLimit: currentRateLimitObserver(),
 	}
 }
 
+// APIClient returns the raw client, without the rate-limit retry the client's
+// own calls get through xrpc. pds-mode hydration uses it and keeps its own 429
+// policy.
 func (c *BlueskyClient) APIClient() *client.APIClient {
 	return c.client
 }
@@ -352,11 +369,10 @@ func (c *BlueskyClient) GetTrendingPostsBatch(ctx context.Context, cursor string
 	return posts, nextCursor, hasMorePosts, stats, nil
 }
 
-func (c *BlueskyClient) PostTrendingSummary(posts []Post, overallSentiment string, analysisIntervalMinutes int, totalPosts int, netSentimentPercentage float64) (string, string, error) {
+func (c *BlueskyClient) PostTrendingSummary(ctx context.Context, posts []Post, overallSentiment string, analysisIntervalMinutes int, totalPosts int, netSentimentPercentage float64) (string, string, error) {
 	if c.dryRun {
 		return "", "", ErrDryRun
 	}
-	ctx := context.Background()
 
 	// Convert client posts to formatter posts
 	formatterPosts := make([]formatter.Post, len(posts))
@@ -432,7 +448,7 @@ func (c *BlueskyClient) PostTrendingSummary(posts []Post, overallSentiment strin
 	}
 
 	// Post the record
-	result, err := atproto.RepoCreateRecord(ctx, c.client, &atproto.RepoCreateRecord_Input{
+	result, err := atproto.RepoCreateRecord(ctx, c.xrpc(0), &atproto.RepoCreateRecord_Input{
 		Repo:       c.handle, // Use the handle from the client
 		Collection: "app.bsky.feed.post",
 		Record:     &util.LexiconTypeDecoder{Val: postRecord},
@@ -646,7 +662,7 @@ func (c *BlueskyClient) PostWithFacetsRef(ctx context.Context, text string, face
 	}
 
 	// Post the record using the AT Protocol
-	resp, err := atproto.RepoCreateRecord(ctx, c.client, &atproto.RepoCreateRecord_Input{
+	resp, err := atproto.RepoCreateRecord(ctx, c.xrpc(0), &atproto.RepoCreateRecord_Input{
 		Repo:       c.handle, // Use the handle from the client
 		Collection: "app.bsky.feed.post",
 		Record:     &util.LexiconTypeDecoder{Val: postRecord},
@@ -703,7 +719,7 @@ func (c *BlueskyClient) UploadImage(ctx context.Context, imageData []byte, altTe
 	}
 
 	// Upload the blob
-	blob, err := atproto.RepoUploadBlob(ctx, c.client, bytes.NewReader(imageData))
+	blob, err := atproto.RepoUploadBlob(ctx, c.xrpc(0), bytes.NewReader(imageData))
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload image blob: %w", err)
 	}
@@ -771,7 +787,7 @@ func (c *BlueskyClient) PostWithImage(ctx context.Context, text string, imageDat
 	}
 
 	// Post the record
-	result, err := atproto.RepoCreateRecord(ctx, c.client, &atproto.RepoCreateRecord_Input{
+	result, err := atproto.RepoCreateRecord(ctx, c.xrpc(0), &atproto.RepoCreateRecord_Input{
 		Repo:       c.handle,
 		Collection: "app.bsky.feed.post",
 		Record:     &util.LexiconTypeDecoder{Val: postRecord},
@@ -819,7 +835,7 @@ func (c *BlueskyClient) PostWithFacetsAsReply(ctx context.Context, text string, 
 		postRecord.Facets = facets
 	}
 
-	resp, err := atproto.RepoCreateRecord(ctx, c.client, &atproto.RepoCreateRecord_Input{
+	resp, err := atproto.RepoCreateRecord(ctx, c.xrpc(0), &atproto.RepoCreateRecord_Input{
 		Repo:       c.handle,
 		Collection: "app.bsky.feed.post",
 		Record:     &util.LexiconTypeDecoder{Val: postRecord},
@@ -874,7 +890,7 @@ func (c *BlueskyClient) PostWithImageAsReply(ctx context.Context, text string, i
 	}
 
 	// Post the record
-	resp, err := atproto.RepoCreateRecord(ctx, c.client, &atproto.RepoCreateRecord_Input{
+	resp, err := atproto.RepoCreateRecord(ctx, c.xrpc(0), &atproto.RepoCreateRecord_Input{
 		Repo:       c.handle,
 		Collection: "app.bsky.feed.post",
 		Record:     &util.LexiconTypeDecoder{Val: postRecord},
@@ -920,7 +936,7 @@ func (c *BlueskyClient) PostReplyWithQuote(ctx context.Context, text string, roo
 		},
 	}
 
-	resp, err := atproto.RepoCreateRecord(ctx, c.client, &atproto.RepoCreateRecord_Input{
+	resp, err := atproto.RepoCreateRecord(ctx, c.xrpc(0), &atproto.RepoCreateRecord_Input{
 		Repo:       c.handle,
 		Collection: "app.bsky.feed.post",
 		Record:     &util.LexiconTypeDecoder{Val: postRecord},
@@ -957,7 +973,7 @@ func (c *BlueskyClient) PinPost(ctx context.Context, postURI string, postCID str
 	} else {
 		// Fallback: resolve handle to DID
 		slog.Debug("AccountDID not available, resolving handle to DID", "handle", handle)
-		resolution, err := atproto.IdentityResolveHandle(ctx, c.client, handle)
+		resolution, err := atproto.IdentityResolveHandle(ctx, c.xrpc(0), handle)
 		if err != nil {
 			return fmt.Errorf("failed to resolve handle to DID: %w", err)
 		}
@@ -969,7 +985,7 @@ func (c *BlueskyClient) PinPost(ctx context.Context, postURI string, postCID str
 	// Function signature: RepoGetRecord(ctx, client, cid, collection, repo, rkey)
 	// Parameters: ctx, client, "" (cid - empty for latest), collection, repo (DID/handle), rkey ("self")
 	slog.Debug("attempting RepoGetRecord with DID", "did", did)
-	profile, err := atproto.RepoGetRecord(ctx, c.client, "", "app.bsky.actor.profile", did, "self")
+	profile, err := atproto.RepoGetRecord(ctx, c.xrpc(0), "", "app.bsky.actor.profile", did, "self")
 	if err != nil {
 		// Log the full error for debugging
 		errMsg := err.Error()
@@ -977,7 +993,7 @@ func (c *BlueskyClient) PinPost(ctx context.Context, postURI string, postCID str
 
 		// Try with handle as fallback
 		slog.Debug("attempting RepoGetRecord with handle as fallback", "handle", handle)
-		profile, err = atproto.RepoGetRecord(ctx, c.client, "", "app.bsky.actor.profile", handle, "self")
+		profile, err = atproto.RepoGetRecord(ctx, c.xrpc(0), "", "app.bsky.actor.profile", handle, "self")
 		if err != nil {
 			slog.Error("RepoGetRecord with handle also failed", "error", err.Error())
 			return fmt.Errorf("failed to get current profile (tried DID %s and handle %s): %w", did, handle, err)
@@ -1005,7 +1021,7 @@ func (c *BlueskyClient) PinPost(ctx context.Context, postURI string, postCID str
 	profileRecord.PinnedPost = pinnedPost
 
 	// Update the profile record - use DID as the repo identifier
-	_, err = atproto.RepoPutRecord(ctx, c.client, &atproto.RepoPutRecord_Input{
+	_, err = atproto.RepoPutRecord(ctx, c.xrpc(0), &atproto.RepoPutRecord_Input{
 		Repo:       did,
 		Collection: "app.bsky.actor.profile",
 		Rkey:       "self",

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,6 +246,7 @@ type mockPoster struct {
 	posted      bool
 	postedReply bool
 	text        string
+	replyText   string // the text of the last reply attempt, failed or not
 	replyErr    error
 }
 
@@ -255,6 +257,7 @@ func (m *mockPoster) PostWithFacets(_ context.Context, text string, _ []*bsky.Ri
 }
 
 func (m *mockPoster) PostWithFacetsAsReply(_ context.Context, text string, _ []*bsky.RichtextFacet, _, _, _, _ string) (string, string, error) {
+	m.replyText = text
 	if m.replyErr != nil {
 		return "", "", m.replyErr
 	}
@@ -332,7 +335,7 @@ func TestRunTrendingPost_ReplyFallback(t *testing.T) {
 		hydrator: NewExemplarHydrator(ms),
 	}
 
-	err := a.RunTrendingPost(context.Background(), poster, false, "2026-01-01T06:00:00Z", "at://root/uri", "rootcid", "at://spark/uri", "sparkcid", nil)
+	err := a.RunTrendingPost(context.Background(), poster, false, "2026-01-01T06:00:00Z", "at://root/uri", "rootcid", "at://spark/uri", "sparkcid", sampleExtremes())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -341,6 +344,14 @@ func TestRunTrendingPost_ReplyFallback(t *testing.T) {
 	}
 	if !poster.posted {
 		t.Error("expected fallback to standalone post")
+	}
+	// The footer is a caption on the chart: the reply under the chart carries
+	// it, the root post that replaces the failed reply does not.
+	if !strings.Contains(poster.replyText, footerHeader) {
+		t.Errorf("reply attempt text has no %q footer: %q", footerHeader, poster.replyText)
+	}
+	if strings.Contains(poster.text, footerHeader) {
+		t.Errorf("standalone fallback text still carries the %q footer: %q", footerHeader, poster.text)
 	}
 }
 

@@ -403,7 +403,7 @@ func TestPostTrendingSummaryQuoteControlledTopPost(t *testing.T) {
 		{URI: "at://did:plc:bbb/app.bsky.feed.post/222", CID: "c2", Author: "bob.bsky.social"},
 	}
 
-	uri, cid, err := newTestClient(srv.URL).PostTrendingSummary(posts, "positive", 30, 1000, 11.0)
+	uri, cid, err := newTestClient(srv.URL).PostTrendingSummary(context.Background(), posts, "positive", 30, 1000, 11.0)
 	if err != nil {
 		t.Fatalf("PostTrendingSummary() error = %v", err)
 	}
@@ -430,7 +430,7 @@ func TestPostTrendingSummaryQuoteControlledDoesNotFallThrough(t *testing.T) {
 	posts := []Post{
 		{URI: "at://did:plc:aaa/app.bsky.feed.post/111", CID: "c1", Author: "alice.bsky.social", QuoteControlled: true},
 	}
-	if _, _, err := newTestClient(srv.URL).PostTrendingSummary(posts, "positive", 30, 1000, 11.0); err != nil {
+	if _, _, err := newTestClient(srv.URL).PostTrendingSummary(context.Background(), posts, "positive", 30, 1000, 11.0); err != nil {
 		t.Fatalf("PostTrendingSummary() error = %v", err)
 	}
 	if _, ok := record["embed"]; ok {
@@ -446,7 +446,7 @@ func TestPostTrendingSummaryEmbedsWhenNotQuoteControlled(t *testing.T) {
 	posts := []Post{
 		{URI: "at://did:plc:aaa/app.bsky.feed.post/111", CID: "c1", Author: "alice.bsky.social"},
 	}
-	if _, _, err := newTestClient(srv.URL).PostTrendingSummary(posts, "positive", 30, 1000, 11.0); err != nil {
+	if _, _, err := newTestClient(srv.URL).PostTrendingSummary(context.Background(), posts, "positive", 30, 1000, 11.0); err != nil {
 		t.Fatalf("PostTrendingSummary() error = %v", err)
 	}
 
@@ -509,7 +509,7 @@ func TestPostTrendingSummaryDropsQuoteControlNoteOnOverflow(t *testing.T) {
 		{URI: "at://did:plc:bbb/app.bsky.feed.post/222", CID: "c2", Author: "2" + longHandle},
 		{URI: "at://did:plc:ccc/app.bsky.feed.post/333", CID: "c3", Author: "3" + longHandle},
 	}
-	if _, _, err := newTestClient(srv.URL).PostTrendingSummary(posts, "positive", 30, 1000, 12.77); err != nil {
+	if _, _, err := newTestClient(srv.URL).PostTrendingSummary(context.Background(), posts, "positive", 30, 1000, 12.77); err != nil {
 		t.Fatalf("PostTrendingSummary() error = %v", err)
 	}
 
