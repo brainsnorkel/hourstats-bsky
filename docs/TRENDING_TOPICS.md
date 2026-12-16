@@ -165,7 +165,7 @@ This approach replaced the original `FeedGetPosts` API-based hydration. Since `p
 
 ### 7. Posting
 
-The trending post is published as a **reply to the sparkline** chart (threaded under the sentiment summary, or under the chart alone when the summary post failed) with:
+The trending post is published as a **reply to the sparkline** chart, in the chart's thread (under the sentiment summary when the chart replied to it, under the chart alone when the chart went out as a root; with no chart it is a root post), with:
 
 ```
 Topics

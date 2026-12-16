@@ -25,10 +25,13 @@ import (
 // snapshot interval so evaluations cannot pile up.
 const alertEvaluationBudget = 30 * time.Second
 
-// rateLimitEventBudget bounds the bluesky_rate_limited insert the rate-limit
-// observer makes from inside a Bluesky call, between the retry's deadline
-// check and its sleep. Anything longer delays the retry and eats the 20 s
-// deadline reserve the wrapper keeps.
+// rateLimitEventBudget bounds how long the bluesky_rate_limited insert waits
+// for the write pool's one connection. The rate-limit observer makes it from
+// inside a Bluesky call, between the retry's deadline check and its sleep, so
+// anything longer delays the retry and eats the 20 s deadline reserve the
+// wrapper keeps. It does not bound SQLite's own busy wait when another
+// connection holds the write lock (a TRUNCATE checkpoint, an operator's
+// sqlite3 session): the busy handler does not see the context.
 const rateLimitEventBudget = 2 * time.Second
 
 // alertOffenders converts the consumer's per-account breakdown into the alert
@@ -201,10 +204,10 @@ func main() {
 	// the limiter's headers. Set before any ticker can fire: each client copies
 	// the observer when it is built. It is called synchronously from inside the
 	// posting call, which hands it no context, so the write is detached from
-	// ctx and bounded by rateLimitEventBudget: on the write pool's 30 s busy
-	// timeout a stalled insert would delay the retry and eat the wrapper's 20 s
-	// deadline reserve. Losing the row costs little, since the "bluesky rate
-	// limited" log line carries the same fields.
+	// ctx and its wait for the write pool is bounded by rateLimitEventBudget:
+	// an insert parked behind the flusher would delay the retry and eat the
+	// wrapper's 20 s deadline reserve. Losing the row costs little, since the
+	// "bluesky rate limited" log line carries the same fields.
 	client.SetRateLimitObserver(func(hit client.RateLimitHit) {
 		eventCtx, cancelEvent := context.WithTimeout(context.WithoutCancel(ctx), rateLimitEventBudget)
 		defer cancelEvent()

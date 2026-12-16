@@ -246,9 +246,9 @@ func (x rateLimitedXRPC) LexDo(ctx context.Context, method string, inputEncoding
 		case oneShotBody:
 			outcome = outcomeGiveUpBody
 		// Load-then-add is not atomic, so two calls waiting at once on one
-		// client (the cycle goroutine and the topic goroutine share one) can
-		// overshoot the budget by at most one wait. Accepted: concurrent waits
-		// overlap in wall-clock time.
+		// client could overshoot the budget by at most one wait. Accepted:
+		// each client is used by one goroutine today, and concurrent waits
+		// would overlap in wall-clock time.
 		case slept+wait > rateLimitBudget:
 			outcome = outcomeGiveUpBudget
 		case hasDeadline && time.Until(deadline) < wait+rateLimitReserve:

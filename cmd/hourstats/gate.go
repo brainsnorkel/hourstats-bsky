@@ -34,10 +34,12 @@ type featureGate interface {
 // and the declaration reads can fail transiently, and every caller's fallback
 // costs the post something, so one retry is worth the latency.
 //
-// An HTTP 429 is the exception and is not retried here: the client has
-// already waited out the limiter once inside Check (ratelimit.go), so a
-// second check would sleep up to another minute and spend the client's
-// rate-limit wait budget that the posts after it need.
+// A check that ends on an HTTP 429 is the exception and is not repeated
+// here: inside Check the client has already retried it once, or had no wait
+// budget or deadline left to (ratelimit.go), so a second check would sleep up
+// to another minute and spend the client's rate-limit wait budget that the
+// posts after it need. A check repeated for any other failure can still wait
+// out a 429 of its own.
 func checkFeatureGate(ctx context.Context, gate featureGate, surface string, uris []string) (map[string]client.Verdict, error) {
 	verdicts, err := gate.Check(ctx, surface, uris)
 	if err == nil {
