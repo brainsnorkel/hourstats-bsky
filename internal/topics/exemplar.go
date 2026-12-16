@@ -25,7 +25,8 @@ type ExemplarValidator interface {
 
 // ExemplarGate decides which candidate posts may be featured at all. It maps
 // each URI to true (may be featured) or false. A non-nil error means the batch
-// was not judged and no URI in it may be used.
+// was not judged and no URI in it may be used. The implementation owns any
+// retry: gatePicks calls Check once per batch.
 //
 // The interface is declared here rather than imported so this package keeps no
 // dependency on internal/client; cmd/hourstats supplies the adapter.
@@ -275,9 +276,10 @@ const gateBatchSize = 25
 // highest-ranked survivor of each topic. A topic left with no candidate is
 // published without an exemplar and counted as dropped.
 //
-// It reports false when the gate could not judge a batch even after a retry;
-// the caller then drops every exemplar for the cycle, because a candidate we
-// could not check must not be featured — nor have its text sent to Gemini.
+// It reports false when the gate could not judge a batch (the gate owns any
+// retry); the caller then drops every exemplar for the cycle, because a
+// candidate we could not check must not be featured — nor have its text sent
+// to Gemini.
 func (h *ExemplarHydrator) gatePicks(ctx context.Context, gate ExemplarGate, result []IdentifiedTopic, picks map[int][]rankedExemplar) bool {
 	indices := make([]int, 0, len(picks))
 	for i := range picks {
@@ -308,11 +310,7 @@ func (h *ExemplarHydrator) gatePicks(ctx context.Context, gate ExemplarGate, res
 
 		verdicts, err := gate.Check(ctx, "exemplar", batch)
 		if err != nil {
-			slog.Warn("exemplar: feature gate check failed, retrying", "error", err, "candidates", len(batch))
-			verdicts, err = gate.Check(ctx, "exemplar", batch)
-		}
-		if err != nil {
-			slog.Warn("exemplar: feature gate check failed again", "error", err, "candidates", len(batch))
+			slog.Warn("exemplar: feature gate check failed", "error", err, "candidates", len(batch))
 			return false
 		}
 		for uri, ok := range verdicts {

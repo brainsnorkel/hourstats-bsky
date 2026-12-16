@@ -25,6 +25,15 @@ import (
 // snapshot interval so evaluations cannot pile up.
 const alertEvaluationBudget = 30 * time.Second
 
+// rateLimitEventBudget bounds how long the bluesky_rate_limited insert waits
+// for the write pool's one connection. The rate-limit observer makes it from
+// inside a Bluesky call, between the retry's deadline check and its sleep, so
+// anything longer delays the retry and eats the 20 s deadline reserve the
+// wrapper keeps. It does not bound SQLite's own busy wait when another
+// connection holds the write lock (a TRUNCATE checkpoint, an operator's
+// sqlite3 session): the busy handler does not see the context.
+const rateLimitEventBudget = 2 * time.Second
+
 // alertOffenders converts the consumer's per-account breakdown into the alert
 // package's own copy of it. The two structs are deliberately separate: the
 // alert package states its inputs itself so its tests can, and so it never
@@ -190,6 +199,20 @@ func main() {
 	// declaration is read once a day rather than once per surface that
 	// considers featuring them. Every feature gate is built from it.
 	visibilityResolver = client.NewVisibilityResolver(nil, nil, 0)
+
+	// Every HTTP 429 a Bluesky client draws, retried or not, is recorded with
+	// the limiter's headers. Set before any ticker can fire: each client copies
+	// the observer when it is built. It is called synchronously from inside the
+	// posting call, which hands it no context, so the write is detached from
+	// ctx and its wait for the write pool is bounded by rateLimitEventBudget:
+	// an insert parked behind the flusher would delay the retry and eat the
+	// wrapper's 20 s deadline reserve. Losing the row costs little, since the
+	// "bluesky rate limited" log line carries the same fields.
+	client.SetRateLimitObserver(func(hit client.RateLimitHit) {
+		eventCtx, cancelEvent := context.WithTimeout(context.WithoutCancel(ctx), rateLimitEventBudget)
+		defer cancelEvent()
+		_ = collector.LogEvent(eventCtx, "bluesky_rate_limited", hit.Details())
+	})
 
 	// The OOM killer takes the process between two samples and leaves nothing
 	// behind. The guard writes a heap profile and a goroutine dump beside the

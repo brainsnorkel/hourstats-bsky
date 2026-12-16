@@ -439,6 +439,26 @@ func TestEvaluate_ExemplarValidationFailed(t *testing.T) {
 	}
 }
 
+// TestEvaluate_PostFailed: a lost or unthreaded hourly post is a warn that
+// does not page, listed right after feature_gate_unavailable.
+func TestEvaluate_PostFailed(t *testing.T) {
+	events := []store.StatsEvent{
+		{EventType: "post_failed", Details: "run_id=run-20261216-195500 summary=status_429 sparkline=status_429"},
+		{EventType: "feature_gate_unavailable", Details: "run_id=run-20261216-195500 candidates=10"},
+	}
+	conds := Evaluate(&store.StatsSnapshot{}, nil, events, ConsumerReport{}, testThresholds())
+	if got := names(conds); len(got) != 2 || got[0] != "feature_gate_unavailable" || got[1] != "post_failed" {
+		t.Fatalf("conditions = %v, want [feature_gate_unavailable post_failed]", got)
+	}
+	c, _ := conditionNamed(conds, "post_failed")
+	if c.Severity != SeverityWarn || c.Actionable {
+		t.Errorf("severity = %q actionable = %v, want warn and not actionable", c.Severity, c.Actionable)
+	}
+	if !strings.Contains(c.Message, "run_id=run-20261216-195500 summary=status_429 sparkline=status_429") || !strings.Contains(c.Message, "rate limit") {
+		t.Errorf("message = %q, want the details and the meaning", c.Message)
+	}
+}
+
 // TestEventMaps_Consistent: every alerting event has a meaning and a place
 // in the report order.
 func TestEventMaps_Consistent(t *testing.T) {

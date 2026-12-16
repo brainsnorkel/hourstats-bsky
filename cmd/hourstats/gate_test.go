@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/christophergentle/hourstats-bsky/internal/analyzer"
 	"github.com/christophergentle/hourstats-bsky/internal/client"
 )
@@ -16,11 +18,14 @@ type fakeGate struct {
 	calls    atomic.Int64
 	verdicts map[string]client.Verdict
 	err      error
+	// failures, when positive, returns err on the first failures calls only
+	// and answers from the table after that.
+	failures int64
 }
 
 func (f *fakeGate) Check(_ context.Context, _ string, uris []string) (map[string]client.Verdict, error) {
-	f.calls.Add(1)
-	if f.err != nil {
+	n := f.calls.Add(1)
+	if f.err != nil && (f.failures == 0 || n <= f.failures) {
 		return nil, f.err
 	}
 	out := make(map[string]client.Verdict, len(uris))
@@ -147,6 +152,64 @@ func TestGateTopPostsUnavailableRetriesThenDropsEveryPost(t *testing.T) {
 	}
 }
 
+// gateRateLimited is the error FeatureGate.Check returns when getPosts drew a
+// 429 its own retry could not clear: the *APIError wrapped as Check wraps it.
+func gateRateLimited() error {
+	return fmt.Errorf("failed to get posts for the feature gate: %w",
+		&atclient.APIError{StatusCode: 429, Name: "RateLimitExceeded"})
+}
+
+// A 429 has already been waited out once inside Check, so checkFeatureGate
+// must not spend another wait of up to a minute on a second check: the posts
+// after it need that budget.
+func TestCheckFeatureGateDoesNotRetryRateLimit(t *testing.T) {
+	buf := captureLogs(t)
+	gate := &fakeGate{err: gateRateLimited()}
+
+	verdicts, err := checkFeatureGate(context.Background(), gate, "hourly", []string{"at://did:plc:a/app.bsky.feed.post/1"})
+	if got := gate.calls.Load(); got != 1 {
+		t.Errorf("gate calls = %d, want 1: a 429 is not retried here", got)
+	}
+	if verdicts != nil {
+		t.Errorf("verdicts = %v, want nil", verdicts)
+	}
+	if got := client.ErrorClass(err); got != "status_429" {
+		t.Errorf("ErrorClass(error) = %q (error %v), want status_429", got, err)
+	}
+	if !strings.Contains(buf.String(), "feature gate rate limited, not retrying") {
+		t.Errorf("log = %s, want the not-retrying warning", buf.String())
+	}
+}
+
+// Any other failure keeps its one retry.
+func TestCheckFeatureGateRetriesOtherErrorsOnce(t *testing.T) {
+	gate := &fakeGate{err: errors.New("appview down"), failures: 1}
+
+	verdicts, err := checkFeatureGate(context.Background(), gate, "hourly", []string{"at://did:plc:a/app.bsky.feed.post/1"})
+	if err != nil {
+		t.Fatalf("checkFeatureGate error = %v, want the retry to succeed", err)
+	}
+	if got := gate.calls.Load(); got != 2 {
+		t.Errorf("gate calls = %d, want 2 (one retry)", got)
+	}
+	if v := verdicts["at://did:plc:a/app.bsky.feed.post/1"]; !v.OK {
+		t.Errorf("verdict = %+v, want the retry's pass", v)
+	}
+}
+
+// The hourly surface fails closed on a 429 too, after a single check.
+func TestGateTopPostsRateLimitedDropsEveryPostAfterOneCheck(t *testing.T) {
+	gate := &fakeGate{err: gateRateLimited()}
+
+	top, _, ok := gateTopPosts(context.Background(), gate, gateCandidates(topPostCandidates))
+	if ok || len(top) != 0 {
+		t.Fatalf("gateTopPosts = (%d posts, ok=%v), want none and unavailable", len(top), ok)
+	}
+	if got := gate.calls.Load(); got != 1 {
+		t.Errorf("gate calls = %d, want 1", got)
+	}
+}
+
 func TestGateTopPostsAllRejected(t *testing.T) {
 	candidates := gateCandidates(2)
 	gate := &fakeGate{verdicts: map[string]client.Verdict{
@@ -197,5 +260,36 @@ func TestExemplarGateMapsVerdictToOK(t *testing.T) {
 		if allowed[uri] != w {
 			t.Errorf("Check()[%q] = %v, want %v", uri, allowed[uri], w)
 		}
+	}
+}
+
+// The exemplar adapter goes through checkFeatureGate: a transient failure is
+// retried once and the retry's verdicts are what the topics package sees.
+func TestExemplarGateRetriesOtherErrorsOnce(t *testing.T) {
+	const uri = "at://did:plc:a/app.bsky.feed.post/1"
+	inner := &fakeGate{err: errors.New("appview down"), failures: 1}
+
+	allowed, err := exemplarGate{gate: inner}.Check(context.Background(), "exemplar", []string{uri})
+	if err != nil {
+		t.Fatalf("Check() error = %v, want the retry to succeed", err)
+	}
+	if got := inner.calls.Load(); got != 2 {
+		t.Errorf("gate calls = %d, want 2 (one retry)", got)
+	}
+	if !allowed[uri] {
+		t.Errorf("Check() = %v, want %q allowed", allowed, uri)
+	}
+}
+
+// A 429 costs the exemplars one check, as it costs the hourly summary.
+func TestExemplarGateDoesNotRetryRateLimit(t *testing.T) {
+	inner := &fakeGate{err: gateRateLimited()}
+
+	allowed, err := exemplarGate{gate: inner}.Check(context.Background(), "exemplar", []string{"at://did:plc:a/app.bsky.feed.post/1"})
+	if got := inner.calls.Load(); got != 1 {
+		t.Errorf("gate calls = %d, want 1: a 429 is not retried here", got)
+	}
+	if allowed != nil || client.ErrorClass(err) != "status_429" {
+		t.Errorf("Check() = (%v, %v), want no verdicts and the 429", allowed, err)
 	}
 }

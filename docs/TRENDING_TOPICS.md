@@ -165,7 +165,7 @@ This approach replaced the original `FeedGetPosts` API-based hydration. Since `p
 
 ### 7. Posting
 
-The trending post is published as a **reply to the sparkline** chart (threaded under the sentiment summary) with:
+The trending post is published as a **reply to the sparkline** chart, in the chart's thread (under the sentiment summary when the chart replied to it, under the chart alone when the chart went out as a root; with no chart it is a root post), with:
 
 ```
 Topics
@@ -220,7 +220,7 @@ The `#hstrend` hashtag is a proper AT Protocol facet, allowing users to mute the
 
 **Jaccard similarity instead of embeddings**: Topic identity only needs to answer "are these roughly the same keywords?" Jaccard on keyword sets is fast, deterministic, and requires no model inference. Embeddings would add latency, cost, and a model dependency for marginal benefit.
 
-**Threaded replies instead of standalone posts**: The trending post appears as a reply to the sparkline, keeping the thread structure clean (Summary → Sparkline → Topics). If reply posting fails, the system falls back to a standalone post. Users can still mute via `#hstrend`.
+**Threaded replies instead of standalone posts**: The trending post appears as a reply to the sparkline, keeping the thread structure clean (Summary → Sparkline → Topics). The reply sits in the chart's own thread, so when the chart had to go out as a root (the summary post failed, or the chart's reply did) the trending post still replies to the chart. If reply posting fails, the system falls back to a standalone post, re-rendered without the "7day high & low" footer, which only reads as a caption under the chart. Users can still mute via `#hstrend`.
 
 **Text-only posts (no bump chart image)**: The bump chart image was removed from the posted content for a cleaner format. Topic names and exemplar links communicate the essential information more directly than a chart.
 

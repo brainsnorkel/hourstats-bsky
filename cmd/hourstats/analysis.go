@@ -618,9 +618,12 @@ func runAnalysisCycle(ctx context.Context, db *store.Store, handle, password str
 		// Recorded as an event, like the other degradations, so the alert
 		// path sees an hour that published no top posts at all. The run id is
 		// the only detail: the candidates are exactly what the gate declined
-		// to vouch for.
-		_ = collector.LogEvent(context.WithoutCancel(ctx), "feature_gate_unavailable",
-			fmt.Sprintf("run_id=%s candidates=%d", runID, len(candidates)))
+		// to vouch for. A memory guard trip cancels cycleCtx, which the gate
+		// runs on, so a tripped cycle is not reported as an unreachable gate.
+		if !guardTripped.Load() {
+			_ = collector.LogEvent(context.WithoutCancel(ctx), "feature_gate_unavailable",
+				fmt.Sprintf("run_id=%s candidates=%d", runID, len(candidates)))
+		}
 	}
 
 	topStorePosts := make([]store.Post, len(topPosts))
@@ -760,7 +763,7 @@ func runAnalysisCycle(ctx context.Context, db *store.Store, handle, password str
 			slog.Info("top post cannot be quoted (quote control), posting without embed", "uri", topPosts[0].URI)
 		}
 
-		postedURI, postedCID := postSummary(ctx, bskyClient, topPosts, overallSentiment, netSentimentPct, analysisMinutes, len(posts), quoteControlled)
+		postedURI, postedCID, summaryErr := postSummary(ctx, bskyClient, topPosts, overallSentiment, netSentimentPct, analysisMinutes, len(posts), quoteControlled)
 		if postedURI != "" {
 			runState.TopPostURI = postedURI
 			runState.TopPostCID = postedCID
@@ -810,18 +813,20 @@ func runAnalysisCycle(ctx context.Context, db *store.Store, handle, password str
 		}
 
 		// One read of the seven-day history feeds both the chart and the
-		// trending post's week high/low footer.
+		// trending post's week high/low footer. A failed read loses the chart
+		// under a summary that exists, so it is reported like a lost post.
 		var weekPoints []state.SentimentDataPoint
+		var spark sparklineResult
 		if history, histErr := db.GetSentimentHistory(ctx, 7*24*time.Hour); histErr != nil {
 			slog.Error("get sentiment history failed, skipping sparkline and week extremes", "error", histErr)
+			spark = sparklineResult{Err: fmt.Errorf("failed to read sentiment history: %w", histErr)}
 		} else {
 			weekPoints = toStateSentimentPoints(filterHighConfidence(history))
+			spark = postSparkline(ctx, bskyClient, weekPoints, postedURI, postedCID, dryRun)
 		}
-
-		rootURI, rootCID := postedURI, postedCID
-		sparkURI, sparkCID := postSparkline(ctx, bskyClient, weekPoints, rootURI, rootCID, postedURI, postedCID, dryRun)
 		slog.Info("timing: sparkline complete", "cycle_elapsed", fmt.Sprintf("%.1fs", time.Since(cycleStart).Seconds()))
 
+		var trendingOutcome string
 		if topicAnalysisDone != nil {
 			if !topicsCollected {
 				topicWait := time.Now()
@@ -837,23 +842,42 @@ func runAnalysisCycle(ctx context.Context, db *store.Store, handle, password str
 				// Cancellation can land mid-chain; RunTrendingPost's own DB read
 				// would fail anyway, but say why rather than log a bare error.
 				slog.Warn("shutdown in progress, skipping trending post", "run_id", runID, "error", ctx.Err())
+			} else if guardTripped.Load() {
+				// A trip since the check after the summary: the trending post
+				// is one more allocation worth not making.
+				slog.Error("memory guard tripped before the trending post, skipping it",
+					"run_id", runID,
+					"sparkline_uri", spark.URI,
+				)
 			} else {
-				// Reply under the sparkline when we have one, otherwise post
-				// standalone. Either way the snapshot must be this cycle's.
-				// A standalone post also drops the week high/low footer: the
-				// figures only read as a caption on the chart above them.
-				trendRoot, trendRootCID, trendParent, trendParentCID := rootURI, rootCID, sparkURI, sparkCID
-				trendExtremes := weekExtremes(weekPoints, cycleStart.UTC())
-				if sparkURI == "" || sparkCID == "" {
-					trendRoot, trendRootCID, trendParent, trendParentCID = "", "", "", ""
-					trendExtremes = nil
+				// Reply under the chart in the chart's thread, or a root with
+				// no week high/low footer when there is no chart (see
+				// trendingTarget). Either way the snapshot must be this
+				// cycle's.
+				rootURI, rootCID, parentURI, parentCID, footer := trendingTarget(spark)
+				var trendExtremes *topics.WeekExtremes
+				if footer {
+					trendExtremes = weekExtremes(weekPoints, cycleStart.UTC())
 				}
-				if err := topicAnalyzer.RunTrendingPost(ctx, bskyClient, dryRun, outcome.snapshotTime, trendRoot, trendRootCID, trendParent, trendParentCID, trendExtremes); err != nil {
-					slog.Error("trending post failed", "error", err)
+				trendPoster := &trendingRecorder{TrendingPoster: bskyClient}
+				trendErr := topicAnalyzer.RunTrendingPost(ctx, trendPoster, dryRun, outcome.snapshotTime, rootURI, rootCID, parentURI, parentCID, trendExtremes)
+				if trendErr != nil {
+					slog.Error("trending post failed", "error", trendErr)
 				} else {
 					slog.Info("timing: trending post complete", "cycle_elapsed", fmt.Sprintf("%.1fs", time.Since(cycleStart).Seconds()))
 				}
+				trendingOutcome = trendPoster.outcome(trendErr)
 			}
+		}
+
+		// One post_failed for a cycle that lost a post or published one
+		// outside the thread: the alert path collapses same-type events into a
+		// count plus the newest one's details, so one per cycle keeps every
+		// surface of that cycle together. A shutdown or a memory guard trip
+		// writes none: the shutdown is in the log and the trip pages through
+		// its own event.
+		if details := postFailedEvent(ctx.Err() != nil, guardTripped.Load(), runID, summaryErr, spark, trendingOutcome); details != "" {
+			_ = collector.LogEvent(context.WithoutCancel(ctx), "post_failed", details)
 		}
 	}
 

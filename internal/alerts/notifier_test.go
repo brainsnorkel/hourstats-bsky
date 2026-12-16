@@ -121,6 +121,32 @@ func TestNotify_SuppressesTheSameConditionWithinAnHour(t *testing.T) {
 	}
 }
 
+// TestNotify_HourlyConditionAlertsEveryHour: evaluations are 30 minutes apart
+// with jitter, so an event that recurs hourly is claimed a little under or
+// over an hour after the last. The next evaluation stays quiet; the one an
+// hour later, even one second short of it, posts.
+func TestNotify_HourlyConditionAlertsEveryHour(t *testing.T) {
+	start := time.Date(2026, 12, 16, 20, 3, 0, 0, time.UTC)
+	now := start
+	n := NewNotifier("staging", "", nil)
+	n.now = func() time.Time { return now }
+
+	steps := []struct {
+		at   time.Duration
+		want bool
+	}{
+		{0, true},
+		{30 * time.Minute, false},
+		{59*time.Minute + 59*time.Second, true},
+	}
+	for _, s := range steps {
+		now = start.Add(s.at)
+		if got := n.claim("post_failed"); got != s.want {
+			t.Errorf("claim at t+%v = %v, want %v", s.at, got, s.want)
+		}
+	}
+}
+
 // TestNotify_SuppressionIsPerCondition makes sure one noisy condition does not
 // mute the others.
 func TestNotify_SuppressionIsPerCondition(t *testing.T) {
